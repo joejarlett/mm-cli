@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -122,11 +123,11 @@ func runChatSend(cmd *cobra.Command, args []string) error {
 
 	wsURL := target.WS + "/ws"
 
-	return streamWSWithReconnect(cmd.Context(), client, wsURL, threadID, wantJSON, initialPayload)
+	return streamWSWithReconnect(cmd.Context(), client, wsURL, target.AgentHeader(), threadID, wantJSON, initialPayload)
 }
 
 // streamWSWithReconnect dials, reads events, tracks the cursor, and handles unexpected drops.
-func streamWSWithReconnect(ctx context.Context, client *mmhttp.Client, wsURL string, threadID string, wantJSON bool, initialPayload []byte) error {
+func streamWSWithReconnect(ctx context.Context, client *mmhttp.Client, wsURL string, header http.Header, threadID string, wantJSON bool, initialPayload []byte) error {
 	isTTY := term.IsTerminal(int(os.Stdout.Fd()))
 	streamedAnything := false
 	statusActive := false
@@ -158,7 +159,7 @@ func streamWSWithReconnect(ctx context.Context, client *mmhttp.Client, wsURL str
 	const maxReconnects = 5
 
 	for {
-		conn, _, err = websocket.Dial(ctx, wsURL, nil)
+		conn, _, err = websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
 		if err != nil {
 			attempt++
 			if attempt >= maxAttempts {
@@ -223,7 +224,7 @@ func streamWSWithReconnect(ctx context.Context, client *mmhttp.Client, wsURL str
 					case <-time.After(1 * time.Second):
 					}
 
-					conn, _, err = websocket.Dial(ctx, wsURL, nil)
+					conn, _, err = websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
 					if err != nil {
 						fmt.Fprintf(os.Stderr, "  Retrying connection (attempt %d/%d)...\n", attempt, maxAttempts)
 						continue

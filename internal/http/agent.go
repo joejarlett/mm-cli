@@ -20,6 +20,8 @@ type AgentTarget struct {
 	HTTP        string
 	WS          string
 	DisplayName string
+	// Auth is the bearer this agent admits mm by (agent_auth.go), or "".
+	Auth string
 }
 
 // AgentBase resolves the target agent's base URLs. node="" means local
@@ -32,6 +34,7 @@ func (c *Client) AgentBase(ctx context.Context, node string) (AgentTarget, error
 			HTTP:        http,
 			WS:          httpToWS(http),
 			DisplayName: "local",
+			Auth:        c.agentAuth(ctx, http, "", true),
 		}, nil
 	}
 	row, err := c.ResolveNode(ctx, node)
@@ -42,6 +45,7 @@ func (c *Client) AgentBase(ctx context.Context, node string) (AgentTarget, error
 		HTTP:        row.BaseURL,
 		WS:          httpToWS(row.BaseURL),
 		DisplayName: row.DisplayName,
+		Auth:        c.agentAuth(ctx, row.BaseURL, row.ID, row.IsOwner),
 	}, nil
 }
 
@@ -88,6 +92,9 @@ func (c *Client) AgentFetch(ctx context.Context, node string, path string, init 
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	if target.Auth != "" {
+		req.Header.Set("Authorization", "Bearer "+target.Auth)
+	}
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s failed (%s): %w", urlStr, target.DisplayName, err)
@@ -100,6 +107,8 @@ func (c *Client) AgentFetch(ctx context.Context, node string, path string, init 
 type ResolvedNode struct {
 	BaseURL     string
 	DisplayName string
+	ID          string
+	IsOwner     bool
 }
 
 var nodesCache struct {
@@ -159,7 +168,7 @@ func (c *Client) ResolveNode(ctx context.Context, name string) (ResolvedNode, er
 	if err != nil {
 		return ResolvedNode{}, err
 	}
-	return ResolvedNode{BaseURL: base, DisplayName: row.Name}, nil
+	return ResolvedNode{BaseURL: base, DisplayName: row.Name, ID: row.ID, IsOwner: row.IsOwner}, nil
 }
 
 // nodeBaseURL turns a node's hub-registered URL into the base URL to dial.
