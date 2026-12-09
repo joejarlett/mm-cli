@@ -1,6 +1,15 @@
 # Installing Jarlett through `mm`
 
-**Status: direction, not contract.** Written 2026-08-28. Nothing here is built.
+**Status: direction, not contract.** Written 2026-08-28. Nothing here is built. The
+auth/grant premise below is superseded since 2026-11-08 — see the note.
+
+> **2026-11-08:** JSPA, Rudie and Holly left Meta-Me — their accounts moved to
+> auth.jarlett.uk (`~/Documents/audio/jspa/specs/accounts.md`), and `mm` no longer
+> reaches them (their entries were removed from the mm app registry). So step 1
+> ("Jarlett is an app the hub knows about… grant") and step 7 (`mm login`) below no
+> longer apply as written: the audio apps now grant and authenticate at
+> auth.jarlett.uk, not the hub. The distribution mechanics (the path-segment
+> generalisation, fetch-verify-place) still stand as the shape for `mm install jarlett`.
 
 The Jarlett suite — the `jarlett-ctl` supervisor, the JSPA, Rudie and Holly engines with
 their UIs, and the `jarlett-tray` menu-bar app — is going to other people, starting with one

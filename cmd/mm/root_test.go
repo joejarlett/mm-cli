@@ -33,7 +33,6 @@ var wantRootCommands = map[string][]string{
 	"keel":           nil,
 	"konte":          nil,
 	"sandbox-native": nil,
-	"jspa":           nil,
 
 	// Google Workspace.
 	"email":    nil,
