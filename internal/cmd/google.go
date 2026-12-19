@@ -23,8 +23,8 @@ func NewGoogleCmd() *cobra.Command {
 		Short: "Keep your Google access on this machine, not the server (Gmail, macOS)",
 		Long: "Connect Gmail to this Mac directly. The access is kept in your keychain and\n" +
 			"`mm email` then talks to Google itself; the Meta-Me server is not involved.\n\n" +
-			"It can read mail, save drafts and send. It cannot trash or delete: `mm email trash`\n" +
-			"still goes through the server, as do other accounts and send-as addresses.\n\n" +
+			"It reads mail and saves drafts; you send them from Gmail. Sending and trashing go\n" +
+			"to the server, which refuses them to agents. Other accounts use the server too.\n\n" +
 			"The keychain is closed to SSH sessions and cron. There, mm says so and uses\n" +
 			"the server route.",
 	}

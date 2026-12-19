@@ -321,7 +321,7 @@ func (g *Gmail) Attachment(ctx context.Context, id, partID string) (*wire.HubInb
 	return out, nil
 }
 
-// Outgoing is a message to send or save as a draft.
+// Outgoing is a message to save as a draft.
 type Outgoing struct {
 	To, Subject, Body string
 	HTML              bool
@@ -383,17 +383,4 @@ func (g *Gmail) Draft(ctx context.Context, o Outgoing) (*wire.HubGmailDraftResp,
 		return nil, err
 	}
 	return &wire.HubGmailDraftResp{ID: r.ID, MessageID: &r.Message.ID}, nil
-}
-
-func (g *Gmail) Send(ctx context.Context, o Outgoing) (*wire.HubGmailSendResp, error) {
-	raw, err := g.raw(o)
-	if err != nil {
-		return nil, err
-	}
-	var r wire.HubGmailSendResp
-	if err := g.call(ctx, http.MethodPost, "/messages/send", raw, &r); err != nil {
-		return nil, err
-	}
-	r.From = &g.email
-	return &r, nil
 }

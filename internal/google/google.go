@@ -2,6 +2,12 @@
 // grant lives in this machine's keychain and calls go straight to Google, so
 // the Meta-Me server holds nothing. Gmail only so far.
 //
+// **Agents draft; you send** (Joe, 2026-09-22). The hub refuses an mm login that
+// tries to send mail, delete an event or invite people, because a page or file an
+// agent reads could tell it to. Calls from here never reach that check, so this
+// package must not offer those actions: mm passes them to the hub, which decides.
+// The rule itself: meta-me.uk src/routes/api/mm/+server.ts, AGENT_REFUSED.
+//
 // Direction and order of work: meta-me.uk
 // specs/google-oauth-verification-guide.md §14.
 package google

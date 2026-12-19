@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -46,13 +47,26 @@ func TestWritesAreNeverRepeated(t *testing.T) {
 	for _, status := range []int{429, 500, 503} {
 		calls := 0
 		g := fakeGmail(t, func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(status) })
-		_, err := g.Send(context.Background(), Outgoing{To: "a@example.com", Subject: "s", Body: "b"})
+		_, err := g.Draft(context.Background(), Outgoing{To: "a@example.com", Subject: "s", Body: "b"})
 		if err == nil || calls != 1 {
 			t.Errorf("%d: %d calls, err %v; want one call and an error", status, calls, err)
 		}
 		var un *UnavailableError
 		if errors.As(err, &un) {
-			t.Errorf("%d: reported as unavailable, so the caller would send it again through the server", status)
+			t.Errorf("%d: reported as unavailable, so the caller would repeat it through the server", status)
+		}
+	}
+}
+
+// The hub enforces "agents draft; you send", and calls from here never reach it.
+func TestNothingHereSendsOrDeletes(t *testing.T) {
+	ty := reflect.TypeOf(&Gmail{})
+	for i := range ty.NumMethod() {
+		n := ty.Method(i).Name
+		for _, banned := range []string{"Send", "Delete", "Trash", "Invite"} {
+			if strings.Contains(n, banned) {
+				t.Errorf("%s skips the hub's check; route it through the hub", n)
+			}
 		}
 	}
 }

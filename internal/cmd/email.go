@@ -133,9 +133,9 @@ func runGmailSend(cmd *cobra.Command, draftOnly bool, to, subject, body, text, f
 		return nil
 	}
 	var r wire.HubGmailSendResp
-	if err := gmailOrHub(cmd.Context(), from, "gmail.send", req, &r, func(g *google.Gmail) (*wire.HubGmailSendResp, error) {
-		return g.Send(cmd.Context(), out)
-	}); err != nil {
+	// Always the hub, which refuses an agent: "agents draft; you send". Going
+	// straight to Gmail would skip that rule (see package google).
+	if err := http.New().Hub(cmd.Context(), "email", "gmail.send", req, &r); err != nil {
 		return err
 	}
 	if wantJSON {
