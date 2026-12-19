@@ -37,6 +37,7 @@ Requires Go 1.26+.
 git clone https://github.com/joejarlett/mm-cli
 cd mm-cli
 go build -o ~/.local/bin/mm ./cmd/mm    # ensure ~/.local/bin is on your PATH
+# with a Developer ID: scripts/install-local.sh (signed, so `mm google` can use the keychain)
 mm login                                # device-flow OAuth via auth.meta-me.uk
 ```
 

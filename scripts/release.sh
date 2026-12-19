@@ -21,6 +21,8 @@ LDFLAGS="-s -w -X 'mm-cli/internal/version.Version=$VERSION' -X 'mm-cli/internal
 
 rm -rf dist-go
 mkdir -p dist-go
+# cgo would otherwise ask for this Mac's own macOS version.
+export MACOSX_DEPLOYMENT_TARGET=12.0
 
 # Explicit target list — windows is amd64-only and needs a .exe suffix, so a
 # plain os×arch nested loop doesn't fit. (Windows host-management commands are
@@ -30,7 +32,9 @@ for TARGET in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/amd64; d
   EXT=""; [ "$OS" = windows ] && EXT=".exe"
   OUT="dist-go/mm-$OS-$ARCH$EXT"
   echo "build $OS/$ARCH"
-  GOOS=$OS GOARCH=$ARCH CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" \
+  # macOS needs cgo for the keychain (internal/google). Both architectures build on a Mac.
+  CGO=0; [ "$OS" = darwin ] && [ "$(uname -s)" = Darwin ] && CGO=1
+  GOOS=$OS GOARCH=$ARCH CGO_ENABLED=$CGO go build -trimpath -ldflags="$LDFLAGS" \
     -o "$OUT" ./cmd/mm
   shasum -a 256 "$OUT" | awk '{print $1}' > "$OUT.sha256"
 done

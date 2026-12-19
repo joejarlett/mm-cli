@@ -1,0 +1,135 @@
+package google
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+)
+
+func random() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// Connect runs Google's sign-in for desktop apps: the browser returns a
+// one-time code to a listener on this machine, and only this process holds the
+// verifier that makes the code usable (PKCE). `show` is given the address to open.
+func Connect(ctx context.Context, show func(string)) (*Account, error) {
+	if err := checkSigned(); err != nil {
+		return nil, err
+	}
+	c, err := loadClient()
+	if err != nil {
+		return nil, err
+	}
+	s := newStore()
+	// Before the user goes through Google's screens, not after.
+	if err := s.set("keychain-check", []byte("ok")); err != nil {
+		return nil, err
+	}
+	_ = s.delete("keychain-check")
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	state, verifier, redirect := random(), random(), "http://"+ln.Addr().String()
+	type answer struct {
+		code string
+		err  error
+	}
+	got := make(chan answer, 1)
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: callback(state, func(code string, err error) {
+		select {
+		case got <- answer{code, err}:
+		default:
+		}
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() {
+		stop, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(stop)
+	}()
+
+	show(authURL(c, redirect, state, verifier))
+	var a answer
+	select {
+	case a = <-got:
+	case <-ctx.Done():
+		return nil, errors.New("no answer from the browser in time, nothing saved")
+	}
+	if a.err != nil {
+		return nil, a.err
+	}
+
+	t, scopes, err := tokenCall(ctx, c, url.Values{
+		"grant_type": {"authorization_code"}, "code": {a.code}, "code_verifier": {verifier}, "redirect_uri": {redirect},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if t.Refresh == "" {
+		return nil, errors.New("Google gave no lasting access, nothing saved")
+	}
+	for _, want := range Scopes {
+		if !slices.Contains(scopes, want) {
+			return nil, fmt.Errorf("permission %s was not ticked, nothing saved. Run it again and tick every box", want[strings.LastIndex(want, "/")+1:])
+		}
+	}
+	g := &Gmail{base: gmailBase, token: func(context.Context, bool) (string, error) { return t.Access, nil }}
+	email, err := g.profile(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, _ := json.Marshal(t)
+	if err := s.set(email, b); err != nil {
+		return nil, err
+	}
+	if _, err := s.get(email); err != nil {
+		return nil, fmt.Errorf("saved, but could not be read back: %w", err)
+	}
+	acct := Account{Email: email, Scopes: scopes, ConnectedAt: time.Now().UTC()}
+	return &acct, saveAccount(acct)
+}
+
+func authURL(c *oauthClient, redirect, state, verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return c.AuthURI + "?" + url.Values{
+		"client_id": {c.ID}, "redirect_uri": {redirect}, "response_type": {"code"},
+		"scope": {strings.Join(Scopes, " ")}, "state": {state},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"},
+		"access_type": {"offline"}, "prompt": {"consent"},
+	}.Encode()
+}
+
+// callback accepts one answer carrying our own state. Anything else that finds
+// the port is refused and does not end the wait.
+func callback(state string, done func(code string, err error)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/" || q.Get("state") != state {
+			http.Error(w, "Not a sign-in this mm started.", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if q.Get("code") == "" {
+			fmt.Fprintln(w, "Not connected. You can close this tab.")
+			done("", errors.New("Google access was not granted, nothing saved"))
+			return
+		}
+		fmt.Fprintln(w, "Almost done: go back to mm to see the result. You can close this tab.")
+		done(q.Get("code"), nil)
+	})
+}

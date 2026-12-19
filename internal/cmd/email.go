@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"mm-cli/internal/google"
 	"mm-cli/internal/http"
 	"mm-cli/internal/wire"
 )
@@ -25,7 +26,9 @@ func NewEmailCmd() *cobra.Command {
 			"  • Gmail (your linked account) — search/read the inbox; send/draft/trash\n" +
 			"    real mail with --from <gmail-address>.\n" +
 			"  • Platform log — outbound mail the platform sent (send/draft without\n" +
-			"    --from, list, get, resend). Admin view of system mail.",
+			"    --from, list, get, resend). Admin view of system mail.\n\n" +
+			"Gmail goes through the server, or straight to Google from this Mac after\n" +
+			"`mm google connect`.",
 		Example: "  mm email search \"from:nora after:2026/05/01\"\n" +
 			"  mm email send --from joe.jarlett@gmail.com --to x@y.com --subject Hi --body \"...\"\n" +
 			"  mm email attachments <gmail-message-id>\n" +
@@ -107,10 +110,15 @@ func runGmailSend(cmd *cobra.Command, draftOnly bool, to, subject, body, text, f
 		req["bcc"] = splitCSV(bcc)
 	}
 
-	client := http.New()
+	out := google.Outgoing{To: to, Subject: subject, Body: content, HTML: bodyType == "html"}
+	out.Cc, _ = req["cc"].([]string)
+	out.Bcc, _ = req["bcc"].([]string)
+
 	if draftOnly {
 		var r wire.HubGmailDraftResp
-		if err := client.Hub(cmd.Context(), "email", "gmail.draft", req, &r); err != nil {
+		if err := gmailOrHub(cmd.Context(), from, "gmail.draft", req, &r, func(g *google.Gmail) (*wire.HubGmailDraftResp, error) {
+			return g.Draft(cmd.Context(), out)
+		}); err != nil {
 			return err
 		}
 		if wantJSON {
@@ -125,7 +133,9 @@ func runGmailSend(cmd *cobra.Command, draftOnly bool, to, subject, body, text, f
 		return nil
 	}
 	var r wire.HubGmailSendResp
-	if err := client.Hub(cmd.Context(), "email", "gmail.send", req, &r); err != nil {
+	if err := gmailOrHub(cmd.Context(), from, "gmail.send", req, &r, func(g *google.Gmail) (*wire.HubGmailSendResp, error) {
+		return g.Send(cmd.Context(), out)
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -398,9 +408,10 @@ func runEmailSearch(cmd *cobra.Command, args []string) error {
 	if account != "" {
 		req["accountSlug"] = account
 	}
-	client := http.New()
 	var resp wire.HubInboxSearchResp
-	if err := client.Hub(cmd.Context(), "email", "search", req, &resp); err != nil {
+	if err := gmailOrHub(cmd.Context(), account, "search", req, &resp, func(g *google.Gmail) (*wire.HubInboxSearchResp, error) {
+		return g.Search(cmd.Context(), q, max)
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -433,9 +444,10 @@ func runEmailSearch(cmd *cobra.Command, args []string) error {
 
 func runEmailRead(cmd *cobra.Command, args []string) error {
 	wantJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
-	client := http.New()
 	var resp wire.HubInboxReadResp
-	if err := client.Hub(cmd.Context(), "email", "read", map[string]any{"id": args[0]}, &resp); err != nil {
+	if err := gmailOrHub(cmd.Context(), "", "read", map[string]any{"id": args[0]}, &resp, func(g *google.Gmail) (*wire.HubInboxReadResp, error) {
+		return g.Read(cmd.Context(), args[0])
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -601,7 +613,9 @@ func fetchAttachmentList(cmd *cobra.Command, id string) (wire.HubInboxAttachment
 		req["accountSlug"] = account
 	}
 	var resp wire.HubInboxAttachmentsResp
-	err := http.New().Hub(cmd.Context(), "email", "attachments", req, &resp)
+	err := gmailOrHub(cmd.Context(), account, "attachments", req, &resp, func(g *google.Gmail) (*wire.HubInboxAttachmentsResp, error) {
+		return g.Attachments(cmd.Context(), id)
+	})
 	return resp, err
 }
 
@@ -665,7 +679,6 @@ func runEmailDownload(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("cannot create %s: %w", outDir, err)
 	}
 
-	client := http.New()
 	type saved struct {
 		Path     string `json:"path"`
 		PartID   string `json:"partId"`
@@ -684,7 +697,9 @@ func runEmailDownload(cmd *cobra.Command, args []string) error {
 			req["accountSlug"] = account
 		}
 		var resp wire.HubInboxAttachmentResp
-		if err := client.Hub(cmd.Context(), "email", "attachment", req, &resp); err != nil {
+		if err := gmailOrHub(cmd.Context(), account, "attachment", req, &resp, func(g *google.Gmail) (*wire.HubInboxAttachmentResp, error) {
+			return g.Attachment(cmd.Context(), msgID, a.PartID)
+		}); err != nil {
 			return fmt.Errorf("%s: %w", a.Filename, err)
 		}
 		raw, err := decodeBase64URL(resp.Data)

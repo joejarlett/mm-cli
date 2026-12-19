@@ -59,6 +59,7 @@ var wantRootCommands = map[string][]string{
 	"whoami":   nil,
 	"status":   nil,
 	"accounts": nil,
+	"google":   nil,
 
 	// CLI & admin.
 	"admin":    nil,
