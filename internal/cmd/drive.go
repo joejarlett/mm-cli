@@ -31,9 +31,8 @@ func newDriveReadCmd() *cobra.Command {
 		Short: "Read (export) a Google Doc/Sheet/Slide as text",
 		Long: "Export a Google-native file's body to text and print it (or write it with --out).\n" +
 			"Accepts a bare file id or a pasted Docs/Sheets/Slides URL.\n\n" +
-			"Formats: txt (default), html and pdf. md is accepted but the current gateway\n" +
-			"export path returns 503 for text/markdown — use txt for now. pdf comes back\n" +
-			"base64 and must be written with --out rather than printed.",
+			"Formats: txt (default), md, html and pdf. pdf must be written with --out\n" +
+			"rather than printed.",
 		Args: cobra.ExactArgs(1),
 		RunE: runDriveRead,
 	}
