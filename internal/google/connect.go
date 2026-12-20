@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 )
@@ -83,12 +82,13 @@ func Connect(ctx context.Context, show func(string)) (*Account, error) {
 	if t.Refresh == "" {
 		return nil, errors.New("Google gave no lasting access, nothing saved")
 	}
-	for _, want := range Scopes {
-		if !slices.Contains(scopes, want) {
-			return nil, fmt.Errorf("permission %s was not ticked, nothing saved. Run it again and tick every box", want[strings.LastIndex(want, "/")+1:])
+	acct := Account{Scopes: scopes, ConnectedAt: time.Now().UTC()}
+	for _, s := range Services {
+		if !acct.Has(s.Name) {
+			return nil, fmt.Errorf("not every %s box was ticked, nothing saved. Run it again and tick them all", s.Label)
 		}
 	}
-	g := &Gmail{base: gmailBase, token: func(context.Context, bool) (string, error) { return t.Access, nil }}
+	g := &Client{http: httpClient, token: func(context.Context, bool) (string, error) { return t.Access, nil }}
 	email, err := g.profile(ctx)
 	if err != nil {
 		return nil, err
@@ -100,15 +100,21 @@ func Connect(ctx context.Context, show func(string)) (*Account, error) {
 	if _, err := s.get(email); err != nil {
 		return nil, fmt.Errorf("saved, but could not be read back: %w", err)
 	}
-	acct := Account{Email: email, Scopes: scopes, ConnectedAt: time.Now().UTC()}
+	acct.Email = email
 	return &acct, saveAccount(acct)
 }
 
 func authURL(c *oauthClient, redirect, state, verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
+	var scopes []string
+	for _, s := range Services {
+		for _, n := range s.scopes {
+			scopes = append(scopes, scopeRoot+n)
+		}
+	}
 	return c.AuthURI + "?" + url.Values{
 		"client_id": {c.ID}, "redirect_uri": {redirect}, "response_type": {"code"},
-		"scope": {strings.Join(Scopes, " ")}, "state": {state},
+		"scope": {strings.Join(scopes, " ")}, "state": {state},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"},
 		"access_type": {"offline"}, "prompt": {"consent"},
 	}.Encode()

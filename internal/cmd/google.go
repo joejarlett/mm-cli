@@ -20,16 +20,18 @@ import (
 func NewGoogleCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "google",
-		Short: "Keep your Google access on this machine, not the server (Gmail, macOS)",
-		Long: "Connect Gmail to this Mac directly. The access is kept in your keychain and\n" +
-			"`mm email` then talks to Google itself; the Meta-Me server is not involved.\n\n" +
-			"It reads mail and saves drafts; you send them from Gmail. Sending and trashing go\n" +
-			"to the server, which refuses them to agents. Other accounts use the server too.\n\n" +
+		Short: "Keep your Google access on this machine, not the server (macOS)",
+		Long: "Connect Gmail, Calendar, Drive and Tasks to this Mac directly, in one sign-in.\n" +
+			"The access is kept in your keychain, and `mm email`, `calendar`, `drive` and\n" +
+			"`tasks` then talk to Google themselves; the Meta-Me server is not involved.\n\n" +
+			"Agents draft, you send: sending or trashing mail, deleting events and inviting\n" +
+			"people still go to the server, which refuses them to agents. Other Google\n" +
+			"accounts use the server too.\n\n" +
 			"The keychain is closed to SSH sessions and cron. There, mm says so and uses\n" +
 			"the server route.",
 	}
 	c.AddCommand(
-		&cobra.Command{Use: "connect", Short: "Connect Gmail in your browser", Args: cobra.NoArgs, RunE: runGoogleConnect},
+		&cobra.Command{Use: "connect", Short: "Connect your Google account in your browser", Args: cobra.NoArgs, RunE: runGoogleConnect},
 		&cobra.Command{Use: "status", Short: "Show the connected account and test it", Args: cobra.NoArgs, RunE: runGoogleStatus},
 		&cobra.Command{Use: "disconnect", Short: "Withdraw the access at Google and forget it here", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 			a, err := google.Disconnect(cmd.Context())
@@ -53,7 +55,7 @@ func runGoogleConnect(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("✓ Connected %s on this machine. mm email now talks to Gmail directly.\n", a.Email)
+	fmt.Printf("✓ Connected %s on this machine. mm now talks to Google directly.\n", a.Email)
 	return nil
 }
 
@@ -73,40 +75,52 @@ func runGoogleStatus(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 	if a == nil {
-		fmt.Println("Not connected on this machine; mm email uses the server. Connect: mm google connect")
+		fmt.Println("Not connected on this machine; mm uses the server. Connect: mm google connect")
 		return nil
 	}
 	fmt.Printf("%s, connected here %s\n", a.Email, a.ConnectedAt.Local().Format("2 Jan 2006 15:04"))
 	if err != nil {
 		return fmt.Errorf("not working: %w", err)
 	}
-	fmt.Println("✓ Gmail answers")
+	var on, off []string
+	for _, s := range google.Services {
+		if a.Has(s.Name) {
+			on = append(on, s.Label)
+		} else {
+			off = append(off, s.Label)
+		}
+	}
+	fmt.Printf("✓ Working: %s\n", strings.Join(on, ", "))
+	if len(off) > 0 {
+		fmt.Printf("  Still through the server: %s. To add: mm google connect\n", strings.Join(off, ", "))
+	}
 	return nil
 }
 
-// localGmail returns direct access to Gmail when this machine has it for the
-// account asked for ("" = the default). (nil, nil) means use the server.
+// localGoogle returns direct access to a service ("email", "calendar", "drive",
+// "tasks") when this machine has it for the account asked for ("" = the
+// default). (nil, nil) means use the server.
 //
-// Only a missing credential falls back. Once a request has gone to Gmail its
-// error is final: repeating a send by another route could send it twice.
-func localGmail(ctx context.Context, account string) (*google.Gmail, error) {
+// Only a missing credential falls back. Once a request has gone to Google its
+// error is final: repeating a write by another route could do it twice.
+func localGoogle(ctx context.Context, service, account string) (*google.Client, error) {
 	a := google.Connected()
-	if a == nil || (account != "" && !strings.EqualFold(account, a.Email)) {
+	if a == nil || !a.Has(service) || (account != "" && !strings.EqualFold(account, a.Email)) {
 		return nil, nil
 	}
-	g, err := google.Open(ctx, a)
+	c, err := google.Open(ctx, a)
 	var un *google.UnavailableError
 	if errors.As(err, &un) {
-		fmt.Fprintf(os.Stderr, "mm: Gmail access on this machine is not usable, going through the server instead: %v\n", err)
-		logFallback(err)
+		fmt.Fprintf(os.Stderr, "mm: Google access on this machine is not usable, going through the server instead: %v\n", err)
+		logFallback(service, err)
 		return nil, nil
 	}
-	return g, err
+	return c, err
 }
 
 // logFallback keeps what stderr loses in scripts: whether the local route has
 // been reliable enough to retire the server one.
-func logFallback(reason error) {
+func logFallback(service string, reason error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
@@ -116,19 +130,20 @@ func logFallback(reason error) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%s %v\n", time.Now().UTC().Format(time.RFC3339), reason)
+	fmt.Fprintf(f, "%s %s %v\n", time.Now().UTC().Format(time.RFC3339), service, reason)
 }
 
-// gmailOrHub runs `local` when this machine has Gmail access, else the hub action.
-func gmailOrHub[T any](ctx context.Context, account, action string, req map[string]any, resp *T, local func(*google.Gmail) (*T, error)) error {
-	g, err := localGmail(ctx, account)
+// googleOrHub runs `local` when this machine has the service, else the hub
+// action service.action. Don't route anything the hub refuses to agents here.
+func googleOrHub[T any](ctx context.Context, service, account, action string, req map[string]any, resp *T, local func(*google.Client) (*T, error)) error {
+	c, err := localGoogle(ctx, service, account)
 	if err != nil {
 		return err
 	}
-	if g == nil {
-		return http.New().Hub(ctx, "email", action, req, resp)
+	if c == nil {
+		return http.New().Hub(ctx, service, action, req, resp)
 	}
-	r, err := local(g)
+	r, err := local(c)
 	if err != nil {
 		return err
 	}

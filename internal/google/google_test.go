@@ -29,11 +29,20 @@ func (m memStore) get(a string) ([]byte, error) {
 	return nil, errNoItem
 }
 
-func fakeGmail(t *testing.T, h http.HandlerFunc) *Gmail {
+// to sends every request to the test server, whatever Google address it names.
+type to string
+
+func (t to) RoundTrip(r *http.Request) (*http.Response, error) {
+	u, _ := url.Parse(string(t))
+	r.URL.Scheme, r.URL.Host = u.Scheme, u.Host
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func fakeGoogle(t *testing.T, h http.HandlerFunc) *Client {
 	t.Helper()
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
-	return &Gmail{base: s.URL, email: "me@example.com", token: func(_ context.Context, renew bool) (string, error) {
+	return &Client{http: &http.Client{Transport: to(s.URL)}, email: "me@example.com", token: func(_ context.Context, renew bool) (string, error) {
 		if renew {
 			return "new", nil
 		}
@@ -46,7 +55,7 @@ func b64(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s
 func TestWritesAreNeverRepeated(t *testing.T) {
 	for _, status := range []int{429, 500, 503} {
 		calls := 0
-		g := fakeGmail(t, func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(status) })
+		g := fakeGoogle(t, func(w http.ResponseWriter, _ *http.Request) { calls++; w.WriteHeader(status) })
 		_, err := g.Draft(context.Background(), Outgoing{To: "a@example.com", Subject: "s", Body: "b"})
 		if err == nil || calls != 1 {
 			t.Errorf("%d: %d calls, err %v; want one call and an error", status, calls, err)
@@ -60,7 +69,7 @@ func TestWritesAreNeverRepeated(t *testing.T) {
 
 // The hub enforces "agents draft; you send", and calls from here never reach it.
 func TestNothingHereSendsOrDeletes(t *testing.T) {
-	ty := reflect.TypeOf(&Gmail{})
+	ty := reflect.TypeOf(&Client{})
 	for i := range ty.NumMethod() {
 		n := ty.Method(i).Name
 		for _, banned := range []string{"Send", "Delete", "Trash", "Invite"} {
@@ -73,7 +82,7 @@ func TestNothingHereSendsOrDeletes(t *testing.T) {
 
 func TestExpiredTokenIsRenewedOnce(t *testing.T) {
 	var seen []string
-	g := fakeGmail(t, func(w http.ResponseWriter, r *http.Request) {
+	g := fakeGoogle(t, func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Header.Get("Authorization"))
 		if seen[len(seen)-1] != "Bearer new" {
 			w.WriteHeader(401)
@@ -88,7 +97,7 @@ func TestExpiredTokenIsRenewedOnce(t *testing.T) {
 
 func TestSearchKeepsOrderAndFailsLoudly(t *testing.T) {
 	broken := false
-	g := fakeGmail(t, func(w http.ResponseWriter, r *http.Request) {
+	g := fakeGoogle(t, func(w http.ResponseWriter, r *http.Request) {
 		id := filepath.Base(r.URL.Path)
 		switch {
 		case id == "messages":
@@ -126,7 +135,7 @@ func TestReadAndAttachments(t *testing.T) {
 		map[string]any{"partId": "1", "mimeType": "text/plain", "filename": "notes.txt", "body": map[string]any{"attachmentId": "fresh", "size": 5}},
 		map[string]any{"partId": "2", "mimeType": "image/png", "filename": "logo.png", "headers": []any{map[string]any{"name": "Content-Disposition", "value": "inline; x"}}, "body": map[string]any{"data": b64("png")}},
 	}}}
-	g := fakeGmail(t, func(w http.ResponseWriter, r *http.Request) {
+	g := fakeGoogle(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/attachments/fresh") {
 			_, _ = io.WriteString(w, `{"data":"`+b64("hello")+`"}`)
 			return
@@ -151,7 +160,7 @@ func TestReadAndAttachments(t *testing.T) {
 }
 
 func TestRawMessage(t *testing.T) {
-	g := &Gmail{email: "me@example.com"}
+	g := &Client{email: "me@example.com"}
 	body := strings.Repeat("Caf\u00e9 - long line. ", 40)
 	raw, err := g.raw(Outgoing{To: "Zo\u00eb <z@example.com>, b@example.com", Subject: "H\u00e9llo", Body: body, Bcc: []string{"c@example.com"}})
 	if err != nil {
@@ -229,5 +238,154 @@ func TestAccessRenewsAndKeepsTheRefreshToken(t *testing.T) {
 	}
 	if _, err := access(context.Background(), st, "me", true); err == nil || !strings.Contains(err.Error(), "mm google connect") {
 		t.Errorf("ended access should say how to fix it: %v", err)
+	}
+}
+
+func TestCalendar(t *testing.T) {
+	var sent map[string]any
+	c := fakeGoogle(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			sent = nil
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+			if r.URL.Query().Get("sendUpdates") != "none" {
+				t.Errorf("query %s", r.URL.RawQuery)
+			}
+			_, _ = io.WriteString(w, `{"id":"n","summary":"Dentist"}`)
+			return
+		}
+		q := r.URL.Query()
+		a, _ := time.Parse(time.RFC3339, q.Get("timeMin"))
+		b, _ := time.Parse(time.RFC3339, q.Get("timeMax"))
+		if d := b.Sub(a); d < 89*24*time.Hour || d > 91*24*time.Hour || q.Get("singleEvents") != "true" {
+			t.Errorf("query %s", r.URL.RawQuery)
+		}
+		_, _ = io.WriteString(w, `{"items":[{"id":"a","start":{"date":"2026-12-25"},"end":{"date":"2026-12-26"}},
+			{"id":"b","summary":"Call","start":{"dateTime":"2026-12-26T10:00:00Z"},"end":{"dateTime":"2026-12-26T11:00:00Z"},"attendees":[{"email":"x"},{"email":"y"}]}]}`)
+	})
+	l, err := c.Events(context.Background(), "", 500)
+	if err != nil || len(l.Events) != 2 || l.RangeDays != 90 {
+		t.Fatalf("%+v %v", l, err)
+	}
+	if a, b := l.Events[0], l.Events[1]; !a.AllDay || a.Summary != "(no title)" || a.Start != "2026-12-25" || b.AllDay || b.Attendees != 2 {
+		t.Errorf("%+v", l.Events)
+	}
+	if _, err := c.CreateEvent(context.Background(), NewEvent{Title: "Dentist", Start: "2026-07-01T14:00:00"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sent["attendees"]; ok {
+		t.Error("attendees were sent")
+	}
+	at := func(k string) time.Time {
+		v, err := time.Parse(time.RFC3339, sent[k].(map[string]any)["dateTime"].(string))
+		if err != nil {
+			t.Errorf("%s carries no offset: %v", k, err)
+		}
+		return v
+	}
+	if !at("start").Equal(time.Date(2026, 7, 1, 14, 0, 0, 0, time.Local)) || at("end").Sub(at("start")) != time.Hour {
+		t.Errorf("%v", sent)
+	}
+}
+
+func TestDriveListPutsFutureDatesLast(t *testing.T) {
+	var asked []string
+	c := fakeGoogle(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		asked = append(asked, q.Get("q")+"|"+q.Get("pageSize"))
+		if strings.HasPrefix(q.Get("q"), "modifiedTime > ") {
+			_, _ = io.WriteString(w, `{"files":[{"id":"2033"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"files":[{"id":"a"},{"id":"b"}]}`)
+	})
+	r, err := c.Files(context.Background(), "", 3)
+	if err != nil || len(r.Files) != 3 || r.Files[2].ID != "2033" || !strings.HasSuffix(asked[1], "|1") {
+		t.Errorf("%+v %v %v", r, asked, err)
+	}
+	asked = nil
+	if _, err := c.Files(context.Background(), "name contains 'x'", 3); err != nil || len(asked) != 1 {
+		t.Errorf("%v %v", asked, err)
+	}
+}
+
+func TestDriveContents(t *testing.T) {
+	var meta map[string]any
+	var body string
+	c := fakeGoogle(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		switch {
+		case r.URL.Query().Get("uploadType") == "resumable":
+			if r.Header.Get("X-Upload-Content-Type") == "" {
+				t.Error("the upload does not say what the contents are")
+			}
+			_ = json.Unmarshal(b, &meta)
+			w.Header().Set("Location", "https://www.googleapis.com/put-here")
+		case r.URL.Path == "/put-here":
+			body = r.Method + " " + string(b)
+			_, _ = io.WriteString(w, `{"id":"up","name":"n"}`)
+		case r.URL.Query().Get("alt") == "media":
+			_, _ = w.Write([]byte{0xff, 0xfe, 'x'})
+		case strings.HasSuffix(r.URL.Path, "/export"):
+			_, _ = io.WriteString(w, "Caf\u00e9")
+		default:
+			_, _ = io.WriteString(w, `{"id":"f","mimeType":"text/plain"}`)
+		}
+	})
+	if r, err := c.CreateDoc(context.Background(), "n", "text/markdown", "# Hi", []string{"folder"}); err != nil || r.ID != "up" || body != "PUT # Hi" || meta["mimeType"] != docType {
+		t.Errorf("%+v %v %q %v", r, err, body, meta)
+	}
+	if _, err := c.Upload(context.Background(), "n", "text/plain", nil, nil); err == nil {
+		t.Error("an empty file was uploaded")
+	}
+	if r, err := c.Export(context.Background(), "f", "text/plain"); err != nil || r.Encoding != "utf8" || r.Content != "Caf\u00e9" {
+		t.Errorf("%+v %v", r, err)
+	}
+	// Calls itself text but isn't UTF-8: printing it as text would damage it.
+	if r, err := c.Download(context.Background(), "f"); err != nil || r.Encoding != "base64" {
+		t.Errorf("%+v %v", r, err)
+	}
+}
+
+func TestReplaceTextReportsEachCount(t *testing.T) {
+	c := fakeGoogle(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"replies":[{"replaceAllText":{"occurrencesChanged":2}},{"replaceAllText":{}}]}`)
+	})
+	r, err := c.ReplaceText(context.Background(), "d", [][2]string{{"a", "b"}, {"gone", "x"}})
+	if err != nil || r.Replacements[0].OccurrencesChanged != 2 || r.Replacements[1].OccurrencesChanged != 0 || r.Replacements[1].Find != "gone" {
+		t.Errorf("%+v %v", r, err)
+	}
+}
+
+func TestTasks(t *testing.T) {
+	var body map[string]string
+	c := fakeGoogle(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/users/@me/lists"):
+			_, _ = io.WriteString(w, `{"items":[{"id":"1","title":"My Tasks"},{"id":"2","title":"Home"}]}`)
+		case r.Method == "GET":
+			if r.URL.Query().Has("dueMax") {
+				t.Error("--all still filtered by date")
+			}
+			_, _ = io.WriteString(w, `{"items":[{"id":"t`+strings.Split(r.URL.Path, "/")[4]+`"}]}`)
+		default:
+			body = nil
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			_, _ = io.WriteString(w, `{"id":"new","status":"completed"}`)
+		}
+	})
+	l, err := c.Tasks(context.Background(), 7, true)
+	if err != nil || len(l.Groups) != 2 || l.Groups[1].ListTitle != "Home" || l.Groups[1].Tasks[0].ID != "t2" {
+		t.Errorf("%+v %v", l, err)
+	}
+	for list, want := range map[string]string{"": "1", "home": "2"} {
+		if r, err := c.AddTask(context.Background(), NewTask{Title: "x", Due: "2026-12-20", ListTitle: list}); err != nil || r.ListID != want || body["due"] != "2026-12-20T00:00:00.000Z" {
+			t.Errorf("%q: %+v %v %v", list, r, body, err)
+		}
+	}
+	if _, err := c.AddTask(context.Background(), NewTask{Title: "x", ListTitle: "nope"}); err == nil || !strings.Contains(err.Error(), "Home") {
+		t.Errorf("should name the lists there are: %v", err)
+	}
+	if r, err := c.CompleteTask(context.Background(), "1", "t"); err != nil || !r.OK {
+		t.Errorf("%+v %v", r, err)
 	}
 }

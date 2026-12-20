@@ -1,6 +1,6 @@
 // Package google gives mm its own access to the user's Google account: the
 // grant lives in this machine's keychain and calls go straight to Google, so
-// the Meta-Me server holds nothing. Gmail only so far.
+// the Meta-Me server holds nothing.
 //
 // **Agents draft; you send** (Joe, 2026-09-22). The hub refuses an mm login that
 // tries to send mail, delete an event or invite people, because a page or file an
@@ -22,17 +22,43 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
 const service = "uk.metame.mm.google"
 
-// Read, and write drafts. Google has no drafts-only scope: compose can also
-// send. Neither can trash, relabel or delete.
-var Scopes = []string{
-	"https://www.googleapis.com/auth/gmail.readonly",
-	"https://www.googleapis.com/auth/gmail.compose",
+const scopeRoot = "https://www.googleapis.com/auth/"
+
+// Services are what one sign-in covers, under the hub's feature names.
+//
+//   - email: read, and write drafts. Google has no drafts-only scope, so compose
+//     could also send; nothing here does.
+//   - drive: read everything, change only files made by or opened with Meta-Me.
+var Services = []struct {
+	Name, Label string
+	scopes      []string
+}{
+	{"email", "Gmail", []string{"gmail.readonly", "gmail.compose"}},
+	{"calendar", "Calendar", []string{"calendar.events"}},
+	{"drive", "Drive", []string{"drive.readonly", "drive.file"}},
+	{"tasks", "Tasks", []string{"tasks"}},
+}
+
+// Has reports whether the sign-in covered a service.
+func (a *Account) Has(service string) bool {
+	for _, s := range Services {
+		if s.Name == service {
+			for _, want := range s.scopes {
+				if !slices.Contains(a.Scopes, scopeRoot+want) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 var errNoItem = errors.New("no Google access is saved in the keychain")
@@ -57,7 +83,7 @@ type token struct {
 }
 
 // UnavailableError means there was no usable credential and **nothing was sent to
-// Gmail**, so the caller can safely take another route.
+// Google**, so the caller can safely take another route.
 type UnavailableError struct{ Err error }
 
 func (e *UnavailableError) Error() string { return e.Err.Error() }
@@ -190,18 +216,30 @@ func access(ctx context.Context, s store, email string, force bool) (string, err
 	return n.Access, nil
 }
 
-// Check proves the saved access works, without touching any mail.
+// Check proves the saved access works for every service it covers.
 func Check(ctx context.Context) error {
 	a := Connected()
 	if a == nil {
 		return errors.New("no Google account is connected on this machine")
 	}
-	g, err := Open(ctx, a)
+	c, err := Open(ctx, a)
 	if err != nil {
 		return err
 	}
-	_, err = g.profile(ctx)
-	return err
+	probes := map[string]func() error{
+		"email":    func() error { _, err := c.profile(ctx); return err },
+		"calendar": func() error { _, err := c.Events(ctx, "", 1); return err },
+		"drive":    func() error { _, err := c.Files(ctx, "", 1); return err },
+		"tasks":    func() error { _, err := c.taskLists(ctx); return err },
+	}
+	for _, s := range Services {
+		if a.Has(s.Name) {
+			if err := probes[s.Name](); err != nil {
+				return fmt.Errorf("%s: %w", s.Label, err)
+			}
+		}
+	}
+	return nil
 }
 
 // Disconnect withdraws the grant at Google, then forgets it here.

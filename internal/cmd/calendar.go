@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"mm-cli/internal/google"
 	"mm-cli/internal/http"
 	"mm-cli/internal/nldate"
 	"mm-cli/internal/wire"
@@ -69,9 +70,10 @@ func runCalendarList(cmd *cobra.Command, _ []string) error {
 		req["accountSlug"] = account
 	}
 
-	client := http.New()
 	var resp wire.HubCalendarListResp
-	if err := client.Hub(cmd.Context(), "calendar", "list", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "calendar", account, "list", req, &resp, func(c *google.Client) (*wire.HubCalendarListResp, error) {
+		return c.Events(cmd.Context(), q, days)
+	}); err != nil {
 		return err
 	}
 
@@ -209,9 +211,16 @@ func runCalendarNew(cmd *cobra.Command, _ []string) error {
 		req["accountSlug"] = account
 	}
 
-	client := http.New()
 	var resp wire.HubCalendarCreateResp
-	if err := client.Hub(cmd.Context(), "calendar", "create", req, &resp); err != nil {
+	if _, invites := req["attendees"]; invites {
+		// Google emails them, so the hub decides: it refuses an agent.
+		err = http.New().Hub(cmd.Context(), "calendar", "create", req, &resp)
+	} else {
+		err = googleOrHub(cmd.Context(), "calendar", account, "create", req, &resp, func(c *google.Client) (*wire.HubCalendarCreateResp, error) {
+			return c.CreateEvent(cmd.Context(), google.NewEvent{Title: strings.TrimSpace(title), Start: start.ISO, End: endISO, Location: at, Description: describe})
+		})
+	}
+	if err != nil {
 		return err
 	}
 	if wantJSON {
@@ -301,7 +310,9 @@ func runCalendarGet(cmd *cobra.Command, args []string) error {
 		req["accountSlug"] = account
 	}
 	var resp wire.HubCalendarGetResp
-	if err := http.New().Hub(cmd.Context(), "calendar", "get", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "calendar", account, "get", req, &resp, func(c *google.Client) (*wire.HubCalendarGetResp, error) {
+		return c.Event(cmd.Context(), args[0])
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -353,6 +364,7 @@ func runCalendarDelete(cmd *cobra.Command, args []string) error {
 		req["notify"] = notify
 	}
 	var resp wire.HubCalendarDeleteResp
+	// Always the hub, which refuses an agent (see package google).
 	if err := http.New().Hub(cmd.Context(), "calendar", "delete", req, &resp); err != nil {
 		return err
 	}

@@ -189,11 +189,13 @@ type HubDriveUploadResp struct {
 }
 
 type HubDriveReplaceTextResp struct {
-	DocumentID   string `json:"documentId"`
-	Replacements []struct {
-		Find               string `json:"find"`
-		OccurrencesChanged int    `json:"occurrencesChanged"`
-	} `json:"replacements"`
+	DocumentID   string                `json:"documentId"`
+	Replacements []HubDriveReplacement `json:"replacements"`
+}
+
+type HubDriveReplacement struct {
+	Find               string `json:"find"`
+	OccurrencesChanged int    `json:"occurrencesChanged"`
 }
 
 type HubDriveCopyResp struct {

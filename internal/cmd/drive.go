@@ -13,7 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"mm-cli/internal/http"
+	"mm-cli/internal/google"
 	"mm-cli/internal/wire"
 )
 
@@ -161,6 +161,12 @@ func newDriveUploadCmd() *cobra.Command {
 	return c
 }
 
+// parents is the folder a request names, if any.
+func parents(req map[string]any) []string {
+	p, _ := req["parents"].([]string)
+	return p
+}
+
 func runDriveUpload(cmd *cobra.Command, args []string) error {
 	path := args[0]
 	name, _ := cmd.Flags().GetString("name")
@@ -206,9 +212,10 @@ func runDriveUpload(cmd *cobra.Command, args []string) error {
 	if account != "" {
 		req["accountSlug"] = account
 	}
-	client := http.New()
 	var resp wire.HubDriveUploadResp
-	if err := client.Hub(cmd.Context(), "drive", "upload", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "drive", account, "upload", req, &resp, func(c *google.Client) (*wire.HubDriveUploadResp, error) {
+		return c.Upload(cmd.Context(), name, contentType, b, parents(req))
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -278,12 +285,17 @@ func runDriveReplace(cmd *cobra.Command, args []string) error {
 	}
 
 	req := map[string]any{"documentId": id, "replacements": items}
+	pairs := make([][2]string, len(items))
+	for i, r := range items {
+		pairs[i] = [2]string{r.Find, r.Replace}
+	}
 	if account != "" {
 		req["accountSlug"] = account
 	}
-	client := http.New()
 	var resp wire.HubDriveReplaceTextResp
-	if err := client.Hub(cmd.Context(), "drive", "replaceText", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "drive", account, "replaceText", req, &resp, func(c *google.Client) (*wire.HubDriveReplaceTextResp, error) {
+		return c.ReplaceText(cmd.Context(), id, pairs)
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -324,9 +336,10 @@ func runDriveCopy(cmd *cobra.Command, args []string) error {
 	if account != "" {
 		req["accountSlug"] = account
 	}
-	client := http.New()
 	var resp wire.HubDriveCopyResp
-	if err := client.Hub(cmd.Context(), "drive", "copy", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "drive", account, "copy", req, &resp, func(c *google.Client) (*wire.HubDriveCopyResp, error) {
+		return c.CopyFile(cmd.Context(), id, name, parents(req))
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -347,13 +360,15 @@ func runDriveRemove(cmd *cobra.Command, args []string) error {
 	account, _ := cmd.Flags().GetString("account")
 	wantJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 
-	req := map[string]any{"fileId": id, "trashed": !restore}
+	trashed := !restore
+	req := map[string]any{"fileId": id, "trashed": trashed}
 	if account != "" {
 		req["accountSlug"] = account
 	}
-	client := http.New()
 	var resp wire.HubDriveUpdateResp
-	if err := client.Hub(cmd.Context(), "drive", "update", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "drive", account, "update", req, &resp, func(c *google.Client) (*wire.HubDriveUpdateResp, error) {
+		return c.UpdateFile(cmd.Context(), id, google.FileChange{Trashed: &trashed})
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -391,9 +406,10 @@ func runDriveList(cmd *cobra.Command, _ []string) error {
 	account, _ := cmd.Flags().GetString("account")
 	wantJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 	req := driveListRequest(q, max, account)
-	client := http.New()
 	var resp wire.HubDriveListResp
-	if err := client.Hub(cmd.Context(), "drive", "list", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "drive", account, "list", req, &resp, func(c *google.Client) (*wire.HubDriveListResp, error) {
+		return c.Files(cmd.Context(), q, max)
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -467,9 +483,10 @@ func runDriveDoc(cmd *cobra.Command, args []string) error {
 	if account != "" {
 		req["accountSlug"] = account
 	}
-	client := http.New()
 	var resp wire.HubDriveCreateDocResp
-	if err := client.Hub(cmd.Context(), "drive", "createDoc", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "drive", account, "createDoc", req, &resp, func(c *google.Client) (*wire.HubDriveCreateDocResp, error) {
+		return c.CreateDoc(cmd.Context(), name, mime, content, parents(req))
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -499,9 +516,10 @@ func runDriveRead(cmd *cobra.Command, args []string) error {
 	if account != "" {
 		req["accountSlug"] = account
 	}
-	client := http.New()
 	var resp wire.HubDriveExportResp
-	if err := client.Hub(cmd.Context(), "drive", "export", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "drive", account, "export", req, &resp, func(c *google.Client) (*wire.HubDriveExportResp, error) {
+		return c.Export(cmd.Context(), id, mime)
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -539,9 +557,10 @@ func runDriveGet(cmd *cobra.Command, args []string) error {
 	if account != "" {
 		req["accountSlug"] = account
 	}
-	client := http.New()
 	var resp wire.HubDriveGetResp
-	if err := client.Hub(cmd.Context(), "drive", "get", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "drive", account, "get", req, &resp, func(c *google.Client) (*wire.HubDriveGetResp, error) {
+		return c.File(cmd.Context(), id)
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -576,9 +595,10 @@ func runDriveDownload(cmd *cobra.Command, args []string) error {
 	if account != "" {
 		req["accountSlug"] = account
 	}
-	client := http.New()
 	var resp wire.HubDriveDownloadResp
-	if err := client.Hub(cmd.Context(), "drive", "download", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "drive", account, "download", req, &resp, func(c *google.Client) (*wire.HubDriveDownloadResp, error) {
+		return c.Download(cmd.Context(), id)
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -613,14 +633,17 @@ func runDriveMove(cmd *cobra.Command, args []string) error {
 	wantJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
 
 	req := map[string]any{"fileId": id}
+	change := google.FileChange{Name: name}
 	if name != "" {
 		req["name"] = name
 	}
 	if parent != "" {
-		req["addParents"] = []string{parent}
+		change.Into = []string{parent}
+		req["addParents"] = change.Into
 	}
 	if unparent != "" {
-		req["removeParents"] = []string{unparent}
+		change.Out = []string{unparent}
+		req["removeParents"] = change.Out
 	}
 	if account != "" {
 		req["accountSlug"] = account
@@ -629,9 +652,10 @@ func runDriveMove(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("Nothing to do — pass at least one of --name, --parent, --unparent.")
 	}
 
-	client := http.New()
 	var resp wire.HubDriveUpdateResp
-	if err := client.Hub(cmd.Context(), "drive", "update", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "drive", account, "update", req, &resp, func(c *google.Client) (*wire.HubDriveUpdateResp, error) {
+		return c.UpdateFile(cmd.Context(), id, change)
+	}); err != nil {
 		return err
 	}
 	if wantJSON {

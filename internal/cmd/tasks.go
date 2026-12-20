@@ -8,7 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"mm-cli/internal/http"
+	"mm-cli/internal/google"
 	"mm-cli/internal/nldate"
 	"mm-cli/internal/wire"
 )
@@ -82,9 +82,10 @@ func runTasksList(cmd *cobra.Command, _ []string) error {
 		req["accountSlug"] = account
 	}
 
-	client := http.New()
 	var resp wire.HubTasksListResp
-	if err := client.Hub(cmd.Context(), "tasks", "list", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "tasks", account, "list", req, &resp, func(c *google.Client) (*wire.HubTasksListResp, error) {
+		return c.Tasks(cmd.Context(), days, all)
+	}); err != nil {
 		return err
 	}
 
@@ -158,9 +159,10 @@ func runTasksAdd(cmd *cobra.Command, args []string) error {
 		req["accountSlug"] = account
 	}
 
-	client := http.New()
 	var resp wire.HubTasksAddResp
-	if err := client.Hub(cmd.Context(), "tasks", "add", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "tasks", account, "add", req, &resp, func(c *google.Client) (*wire.HubTasksAddResp, error) {
+		return c.AddTask(cmd.Context(), google.NewTask{Title: title, Notes: notes, Due: dueDisplay, ListID: listID, ListTitle: listFlag})
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
@@ -187,9 +189,10 @@ func runTasksDone(cmd *cobra.Command, args []string) error {
 	if account != "" {
 		req["accountSlug"] = account
 	}
-	client := http.New()
 	var resp wire.HubTasksCompleteResp
-	if err := client.Hub(cmd.Context(), "tasks", "complete", req, &resp); err != nil {
+	if err := googleOrHub(cmd.Context(), "tasks", account, "complete", req, &resp, func(c *google.Client) (*wire.HubTasksCompleteResp, error) {
+		return c.CompleteTask(cmd.Context(), listID, taskID)
+	}); err != nil {
 		return err
 	}
 	if wantJSON {
